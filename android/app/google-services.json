@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "800979672740",
+    "project_id": "telerhu",
+    "storage_bucket": "telerhu.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:800979672740:android:a4adbd19f29710d6c0d031",
+        "android_client_info": {
+          "package_name": "com.example.telerhu_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCLyLNObd-TtJi0DPekYs_QarHUxeCjcAM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
