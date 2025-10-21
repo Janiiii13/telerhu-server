@@ -1,17 +1,27 @@
+// lib/main.dart
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'public_user.dart';
 import 'user_dashboard.dart';
 import 'doctor_dashboard.dart';
 import 'package:firebase_database/firebase_database.dart';
 
-// ✅ Import Offline Mode Page
+// Optional: offline mode page (keep if you have the file)
 import 'offline_mode.dart';
+
+const String kDatabaseUrl =
+    "https://telerhu-default-rtdb.asia-southeast1.firebasedatabase.app";
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp();
+  try {
+    await Firebase.initializeApp();
+    debugPrint('Firebase initialized successfully');
+  } catch (e, st) {
+    debugPrint('Firebase.initializeApp() failed: $e\n$st');
+  }
   runApp(const SmartRHUApp());
 }
 
@@ -39,7 +49,7 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   void initState() {
     super.initState();
-    Timer(const Duration(seconds: 3), () {
+    Timer(const Duration(seconds: 2), () {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (context) => const LoginPage()),
@@ -71,7 +81,7 @@ class _SplashScreenState extends State<SplashScreen> {
               'Loading...',
               style: TextStyle(fontSize: 16, color: Colors.white70),
             ),
-            SizedBox(height: 40),
+            SizedBox(height: 24),
             CircularProgressIndicator(
               valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
             ),
@@ -116,6 +126,64 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
+  /// Attempt to find a user record by either:
+  /// 1) DB key users/<input> OR
+  /// 2) users where child 'username' == input
+  /// Returns a tuple: (foundKey, Map<String,dynamic> userData) or (null, null) if not found.
+  Future<MapEntry<String, Map<String, dynamic>>?> _getUserRecordForLogin(
+    String input,
+  ) async {
+    final db = FirebaseDatabase.instanceFor(
+      app: Firebase.app(),
+      databaseURL: kDatabaseUrl,
+    );
+    final usersRef = db.ref().child('users');
+
+    // 1) Try direct key lookup
+    try {
+      final directRef = usersRef.child(input);
+      final event = await directRef.once();
+      if (event.snapshot.exists && event.snapshot.value != null) {
+        final raw = event.snapshot.value;
+        if (raw is Map) {
+          return MapEntry(input, Map<String, dynamic>.from(raw));
+        } else {
+          // Unexpected shape but still return as string-mapped map
+          return MapEntry(input, {"value": raw});
+        }
+      }
+    } catch (e) {
+      debugPrint('Direct lookup error: $e');
+    }
+
+    // 2) Try searching by 'username' child field (orderByChild + equalTo)
+    try {
+      final query = usersRef.orderByChild('username').equalTo(input);
+      final qEvent = await query.once();
+      final qSnap = qEvent.snapshot;
+      if (qSnap.exists && qSnap.value != null) {
+        final dynamic raw = qSnap.value;
+        if (raw is Map) {
+          // There may be multiple matches (unlikely) — take first
+          final entry = raw.entries.first;
+          final key = entry.key;
+          final val = entry.value;
+          if (val is Map) {
+            return MapEntry(key.toString(), Map<String, dynamic>.from(val));
+          } else {
+            return MapEntry(key.toString(), {"value": val});
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Query lookup error: $e');
+    }
+
+    // Not found
+    return null;
+  }
+
+  /// Robust login that safely reads the Realtime Database users node without requiring Firebase Auth.
   Future<void> _login() async {
     String username = _usernameController.text.trim();
     String password = _passwordController.text.trim();
@@ -128,57 +196,64 @@ class _LoginPageState extends State<LoginPage> {
     setState(() => _isLoading = true);
 
     try {
-      DatabaseReference ref = FirebaseDatabase.instanceFor(
-        app: Firebase.app(),
-        databaseURL:
-            "https://telerhu-default-rtdb.asia-southeast1.firebasedatabase.app",
-      ).ref().child("users").child(username);
+      debugPrint('Attempting login for user (input): $username');
 
-      DatabaseEvent event = await ref.once();
+      final result = await _getUserRecordForLogin(username);
 
       if (!mounted) return;
 
-      if (event.snapshot.value != null) {
-        Map userData = event.snapshot.value as Map;
-
-        if (userData["password"] == password) {
-          String role = userData["role"];
-
-          if (role == 'User') {
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(
-                builder: (context) => PublicUserDashboard(username: username),
-              ),
-            );
-          } else if (role == 'RHU') {
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(
-                builder: (context) => UserDashboard(username: username),
-              ),
-            );
-          } else if (role == 'Doctor') {
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(
-                builder:
-                    (context) => DoctorDashboard(
-                      username: username,
-                      doctorName: username,
-                    ),
-              ),
-            );
-          } else {
-            _showError("Unknown role: $role");
-          }
-        } else {
-          _showError("Incorrect password.");
-        }
-      } else {
+      if (result == null) {
         _showError("User not found.");
+        return;
       }
-    } catch (e) {
+
+      final foundKey = result.key;
+      final userData = result.value;
+
+      debugPrint('Found user record under key="$foundKey", data=$userData');
+
+      final storedPassword = (userData['password'] ?? '').toString();
+      final rawRole = (userData['role'] ?? '').toString();
+      final fullname = (userData['fullname'] ?? username).toString();
+
+      if (storedPassword != password) {
+        _showError("Incorrect password.");
+        return;
+      }
+
+      final roleLower = rawRole.toLowerCase();
+
+      if (roleLower == 'user' || roleLower == 'patient') {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) => PublicUserDashboard(username: foundKey),
+          ),
+        );
+      } else if (roleLower == 'rhu' ||
+          roleLower == 'healthcenter' ||
+          roleLower == 'facility') {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) => UserDashboard(username: foundKey),
+          ),
+        );
+      } else if (roleLower == 'doctor' || roleLower == 'dr') {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder:
+                (context) =>
+                    DoctorDashboard(username: foundKey, doctorName: fullname),
+          ),
+        );
+      } else {
+        _showError("Unknown role: '$rawRole'. Please contact admin.");
+        debugPrint('Full userData: $userData');
+      }
+    } catch (e, st) {
+      debugPrint('Login exception: $e\n$st');
       if (!mounted) return;
       _showError("Login failed: $e");
     } finally {
@@ -320,7 +395,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                 ),
 
-                // ✅ Offline Mode button
+                // Offline Mode button
                 TextButton.icon(
                   onPressed: () {
                     Navigator.push(
@@ -364,10 +439,17 @@ class _RegisterPageState extends State<RegisterPage> {
   final TextEditingController _confirmPasswordController =
       TextEditingController();
 
+  // OTP controller (visible on page)
+  final TextEditingController _otpController = TextEditingController();
+
   final Color primaryGreen = const Color(0xFF2F8D46);
   final Color lightGreen = const Color(0xFFB2D8B2);
 
   bool _isLoading = false;
+  bool _otpSent = false;
+  String? _verificationId;
+
+  final FirebaseAuth _auth = FirebaseAuth.instance;
 
   void _showError(String message) {
     showDialog(
@@ -386,12 +468,73 @@ class _RegisterPageState extends State<RegisterPage> {
     );
   }
 
-  Future<void> _register() async {
+  Future<void> _sendOtp() async {
+    String mobilenumber = _mobilenumberController.text.trim();
+    if (mobilenumber.isEmpty) {
+      _showError("Please enter mobile number.");
+      return;
+    }
+
+    String phone = _normalizePhoneNumber(mobilenumber);
+    if (phone == "") {
+      _showError(
+        "Invalid mobile number format. Example: 09171234567 or +639171234567",
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+
+    try {
+      await _auth.verifyPhoneNumber(
+        phoneNumber: phone,
+        verificationCompleted: (PhoneAuthCredential credential) async {
+          try {
+            await _auth.signInWithCredential(credential);
+            await _createUserRecordAfterVerification();
+            await _auth.signOut();
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text("Phone automatically verified. Account created."),
+              ),
+            );
+            Navigator.pop(context);
+          } catch (e) {
+            if (mounted) _showError("Auto verification failed: $e");
+          }
+        },
+        verificationFailed: (FirebaseAuthException e) {
+          if (mounted) _showError("Phone verification failed: ${e.message}");
+        },
+        codeSent: (String verificationId, int? resendToken) {
+          _verificationId = verificationId;
+          setState(() => _otpSent = true);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text("OTP sent. Enter the code below.")),
+            );
+          }
+        },
+        codeAutoRetrievalTimeout: (String verificationId) {
+          _verificationId = verificationId;
+        },
+        timeout: const Duration(seconds: 60),
+      );
+    } catch (e) {
+      _showError("Failed to send OTP: $e");
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _verifyOtpAndSignup() async {
     String username = _usernameController.text.trim();
     String password = _passwordController.text.trim();
     String fullname = _fullnameController.text.trim();
     String mobilenumber = _mobilenumberController.text.trim();
     String confirmPassword = _confirmPasswordController.text.trim();
+    String code = _otpController.text.trim();
 
     if (username.isEmpty ||
         password.isEmpty ||
@@ -405,40 +548,159 @@ class _RegisterPageState extends State<RegisterPage> {
       _showError("Passwords do not match.");
       return;
     }
+    if (code.isEmpty || _verificationId == null) {
+      _showError("Please enter the OTP code.");
+      return;
+    }
 
     setState(() => _isLoading = true);
 
     try {
-      DatabaseReference ref = FirebaseDatabase.instanceFor(
-        app: Firebase.app(),
-        databaseURL:
-            "https://telerhu-default-rtdb.asia-southeast1.firebasedatabase.app",
-      ).ref().child("users").child(username);
+      PhoneAuthCredential credential = PhoneAuthProvider.credential(
+        verificationId: _verificationId!,
+        smsCode: code,
+      );
 
-      DatabaseEvent event = await ref.once();
+      await _auth.signInWithCredential(credential);
 
-      if (event.snapshot.value != null) {
-        _showError("Username already exists. Please choose another.");
-      } else {
-        await ref.set({
-          "username": username,
-          "fullname": fullname,
-          "password": password, // ⚠️ stored in plain text
-          "mobilenumber": mobilenumber,
-          "role": "User",
-        });
+      await _saveUserToDatabase(
+        username: username,
+        fullname: fullname,
+        password: password,
+        mobilenumber: mobilenumber,
+      );
 
-        if (!mounted) return;
-        Navigator.pop(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Account created! Please login.")),
-        );
-      }
+      await _auth.signOut();
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Account created! Please login.")),
+      );
+      Navigator.pop(context);
     } catch (e) {
-      _showError("Registration failed: $e");
+      _showError("OTP verification failed: $e");
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _otpSent = false;
+          _otpController.clear();
+        });
+      }
     }
+  }
+
+  Future<void> _createUserRecordAfterVerification() async {
+    String username = _usernameController.text.trim();
+    String password = _passwordController.text.trim();
+    String fullname = _fullnameController.text.trim();
+    String mobilenumber = _mobilenumberController.text.trim();
+
+    if (username.isEmpty ||
+        password.isEmpty ||
+        fullname.isEmpty ||
+        mobilenumber.isEmpty) {
+      return;
+    }
+
+    final db = FirebaseDatabase.instanceFor(
+      app: Firebase.app(),
+      databaseURL: kDatabaseUrl,
+    );
+    final ref = db.ref().child("users").child(username);
+
+    final DatabaseEvent event = await ref.once();
+    if (event.snapshot.value != null) {
+      if (mounted)
+        _showError("Username already exists. Please choose another.");
+      return;
+    }
+
+    // Also make sure username isn't already stored as 'username' under another key
+    final query = db
+        .ref()
+        .child('users')
+        .orderByChild('username')
+        .equalTo(username);
+    final qEvent = await query.once();
+    if (qEvent.snapshot.exists && qEvent.snapshot.value != null) {
+      if (mounted)
+        _showError(
+          "Username already exists under another account. Please choose another.",
+        );
+      return;
+    }
+
+    await ref.set({
+      "username": username,
+      "fullname": fullname,
+      "password": password,
+      "mobilenumber": mobilenumber,
+      "role": "user",
+    });
+  }
+
+  Future<void> _saveUserToDatabase({
+    required String username,
+    required String fullname,
+    required String password,
+    required String mobilenumber,
+  }) async {
+    final db = FirebaseDatabase.instanceFor(
+      app: Firebase.app(),
+      databaseURL: kDatabaseUrl,
+    );
+    final ref = db.ref().child("users").child(username);
+
+    // Prevent collision with either key or username field
+    final existingByKey = await ref.once();
+    if (existingByKey.snapshot.value != null) {
+      throw Exception("Username already taken.");
+    }
+    final query = db
+        .ref()
+        .child('users')
+        .orderByChild('username')
+        .equalTo(username);
+    final qEvent = await query.once();
+    if (qEvent.snapshot.exists && qEvent.snapshot.value != null) {
+      throw Exception("Username already taken.");
+    }
+
+    final record = {
+      "username": username,
+      "fullname": fullname,
+      "password": password,
+      "mobilenumber": mobilenumber,
+      "role": "user",
+    };
+
+    await ref.set(record);
+    debugPrint('Saved new user: $username -> $record');
+  }
+
+  String _normalizePhoneNumber(String input) {
+    String phone = input.trim();
+    if (phone.startsWith('0') && phone.length == 11) {
+      return '+63${phone.substring(1)}';
+    } else if (phone.startsWith('+') && phone.length >= 10) {
+      return phone;
+    } else if (phone.startsWith('63') && phone.length >= 11) {
+      return '+$phone';
+    } else {
+      return '';
+    }
+  }
+
+  @override
+  void dispose() {
+    _usernameController.dispose();
+    _passwordController.dispose();
+    _fullnameController.dispose();
+    _mobilenumberController.dispose();
+    _confirmPasswordController.dispose();
+    _otpController.dispose();
+    super.dispose();
   }
 
   @override
@@ -475,8 +737,6 @@ class _RegisterPageState extends State<RegisterPage> {
                   ),
                 ),
                 const SizedBox(height: 30),
-
-                // Username
                 TextField(
                   controller: _usernameController,
                   decoration: InputDecoration(
@@ -488,7 +748,6 @@ class _RegisterPageState extends State<RegisterPage> {
                   ),
                 ),
                 const SizedBox(height: 20),
-
                 TextField(
                   controller: _fullnameController,
                   decoration: InputDecoration(
@@ -500,20 +759,18 @@ class _RegisterPageState extends State<RegisterPage> {
                   ),
                 ),
                 const SizedBox(height: 20),
-
                 TextField(
                   controller: _mobilenumberController,
+                  keyboardType: TextInputType.phone,
                   decoration: InputDecoration(
-                    labelText: 'Mobile Number',
-                    prefixIcon: Icon(Icons.person, color: primaryGreen),
+                    labelText: 'Mobile Number (e.g. 09171234567)',
+                    prefixIcon: Icon(Icons.phone, color: primaryGreen),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
                 ),
                 const SizedBox(height: 20),
-
-                // Password
                 TextField(
                   controller: _passwordController,
                   obscureText: true,
@@ -526,8 +783,6 @@ class _RegisterPageState extends State<RegisterPage> {
                   ),
                 ),
                 const SizedBox(height: 20),
-
-                // Confirm Password
                 TextField(
                   controller: _confirmPasswordController,
                   obscureText: true,
@@ -539,14 +794,68 @@ class _RegisterPageState extends State<RegisterPage> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 30),
-
-                // Register button
+                const SizedBox(height: 20),
+                if (_otpSent) ...[
+                  TextField(
+                    controller: _otpController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'OTP Code',
+                      prefixIcon: Icon(Icons.message, color: primaryGreen),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 SizedBox(
                   width: double.infinity,
                   height: 50,
                   child: ElevatedButton(
-                    onPressed: _isLoading ? null : _register,
+                    onPressed:
+                        _isLoading
+                            ? null
+                            : _otpSent
+                            ? _verifyOtpAndSignup
+                            : () async {
+                              String username = _usernameController.text.trim();
+                              if (username.isEmpty) {
+                                _showError(
+                                  "Please enter username before sending OTP.",
+                                );
+                                return;
+                              }
+                              final db = FirebaseDatabase.instanceFor(
+                                app: Firebase.app(),
+                                databaseURL: kDatabaseUrl,
+                              );
+                              final ref = db
+                                  .ref()
+                                  .child("users")
+                                  .child(username);
+                              final event = await ref.once();
+                              if (event.snapshot.value != null) {
+                                _showError(
+                                  "Username already exists. Please choose another.",
+                                );
+                                return;
+                              }
+                              final query = db
+                                  .ref()
+                                  .child('users')
+                                  .orderByChild('username')
+                                  .equalTo(username);
+                              final qEvent = await query.once();
+                              if (qEvent.snapshot.exists &&
+                                  qEvent.snapshot.value != null) {
+                                _showError(
+                                  "Username already exists under another account. Please choose another.",
+                                );
+                                return;
+                              }
+                              await _sendOtp();
+                            },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: primaryGreen,
                       shape: RoundedRectangleBorder(
@@ -558,9 +867,9 @@ class _RegisterPageState extends State<RegisterPage> {
                             ? const CircularProgressIndicator(
                               color: Colors.white,
                             )
-                            : const Text(
-                              "Register",
-                              style: TextStyle(
+                            : Text(
+                              _otpSent ? "Verify & Sign Up" : "Send OTP",
+                              style: const TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.bold,
                                 color: Colors.white,
@@ -568,10 +877,7 @@ class _RegisterPageState extends State<RegisterPage> {
                             ),
                   ),
                 ),
-
                 const SizedBox(height: 16),
-
-                // 🔙 Back to Login button
                 TextButton(
                   onPressed: () {
                     Navigator.pop(context);

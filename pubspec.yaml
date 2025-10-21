@@ -41,6 +41,9 @@ dependencies:
   firebase_core: ^4.1.0
   google_generative_ai: ^0.4.7
   firebase_auth: ^6.0.2
+  http: ^1.5.0
+  agora_rtc_engine: ^6.0.0   # check pub.dev and update to latest if needed
+  permission_handler: ^10.0.0
 
 dev_dependencies:
   flutter_test:

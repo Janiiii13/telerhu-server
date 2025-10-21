@@ -1,3 +1,4 @@
+# Android / Gradle
 gradle-wrapper.jar
 /.gradle
 /captures/
@@ -6,9 +7,46 @@ gradle-wrapper.jar
 /local.properties
 GeneratedPluginRegistrant.java
 .cxx/
+android/.gradle/
+android/app/build/
 
-# Remember to never publicly share your keystore.
-# See https://flutter.dev/to/reference-keystore
+# Flutter / Dart
+/build/
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# iOS / CocoaPods
+ios/Pods/
+/ios/Podfile.lock
+
+# Keystore (never share)
 key.properties
 **/*.keystore
 **/*.jks
+
+# Environment files (secrets)
+.env
+*.env
+FIREBASE_SERVICE_ACCOUNT_JSON
+
+# Firebase service account file
+service-account.json
+
+# Node modules
+node_modules/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pubspec.lock
+
+# IDE / Editor
+.vscode/
+.idea/
+*.iml
+
+# System files
+.DS_Store

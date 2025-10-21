@@ -15,7 +15,7 @@ class _HealthAIPageState extends State<HealthAIPage> {
   final List<List<Map<String, String>>> _chatHistory = []; // stores past chats
 
   // 🔑 Put your Gemini API key here
-  final String _apiKey = "AIzaSyDaZiHWsaxTCtN655reokS5ofOA74mwJfg";
+  final String _apiKey = "AIzaSyAAJ_-ay8j0XxVAZW8Agno8KuJgG1mujN0";
   late final GenerativeModel _model;
 
   @override
